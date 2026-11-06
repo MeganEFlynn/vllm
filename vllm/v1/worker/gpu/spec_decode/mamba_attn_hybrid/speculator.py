@@ -50,11 +50,15 @@ class MambaAttnHybridSpeculator(DSparkSpeculator):
 
     def prepare_context_anchor(
         self,
-        num_reqs: int,
-        query_start_loc: torch.Tensor,
+        input_batch: Any,
         num_rejected: torch.Tensor | None,
     ) -> None:
+        # Local dflash base calls this hook as
+        # prepare_context_anchor(input_batch, num_rejected); the upstream PR
+        # base passes (num_reqs, query_start_loc, num_rejected) directly.
         assert num_rejected is not None
+        num_reqs = input_batch.num_reqs
+        query_start_loc = input_batch.query_start_loc
         last_accepted = query_start_loc[1 : num_reqs + 1] - num_rejected[:num_reqs] - 1
         self.latent_seed[:num_reqs].copy_(
             self.hidden_states[last_accepted.clamp_min(0).long()]
