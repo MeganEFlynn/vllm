@@ -9,6 +9,7 @@ import torch.nn as nn
 from vllm.config import VllmConfig
 from vllm.config.compilation import CUDAGraphMode
 from vllm.forward_context import BatchDescriptor, set_forward_context
+from vllm.model_executor.models.utils import extract_layer_index
 from vllm.v1.worker.gpu.spec_decode.dspark.speculator import DSparkSpeculator
 
 
@@ -43,9 +44,26 @@ class MambaAttnHybridSpeculator(DSparkSpeculator):
         for layer, target_layer_id in zip(
             attention_layers, model.config.attn_kv_layer_ids, strict=True
         ):
-            layer.self_attn.attn.kv_sharing_target_layer_name = (
-                f"model.layers.{target_layer_id}.self_attn.attn"
+            # Resolve the KV-sharing target by layer index against the target
+            # model's attention layer names. A hardcoded
+            # "model.layers.{id}.self_attn.attn" only holds for plain decoder
+            # targets; multimodal wrappers (e.g. qwen3_5) nest the decoder
+            # under language_model.model.layers....
+            candidates = sorted(
+                (
+                    name
+                    for name in target_attn_layer_names
+                    if extract_layer_index(name) == target_layer_id
+                    and "visual" not in name
+                ),
+                key=len,
             )
+            if not candidates:
+                raise ValueError(
+                    f"No target attention layer with index {target_layer_id}; "
+                    f"available: {sorted(target_attn_layer_names)}"
+                )
+            layer.self_attn.attn.kv_sharing_target_layer_name = candidates[0]
         return model
 
     def prepare_context_anchor(

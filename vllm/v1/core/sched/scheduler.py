@@ -529,14 +529,13 @@ class Scheduler(SchedulerInterface):
     def _get_local_prefix_cache_hit(
         self, request: Request
     ) -> tuple[KVCacheBlocks, int, int, bool]:
-        connector = self.connector
-        if connector is not None and connector.supports_divergent_local_hybrid_hits:
-            return self.kv_cache_manager.get_computed_blocks_for_connector(request)
-
-        blocks, num_local, shared_prefix_boundary = (
-            self.kv_cache_manager.get_computed_blocks(request)
-        )
-        return blocks, num_local, shared_prefix_boundary, False
+        # H-Spec extraction: any local prefix-cache hit (fine-grained or
+        # block-aligned) makes the worker write a request's continuation KV
+        # to pages that diverge from the scheduler-side block table the
+        # KVCacheHiddenStatesConnector reads, so saved kv_cache rows come
+        # back NaN. Prefix caching stays enabled (hybrid Mamba allocator
+        # requires it), but never serve a lookup hit.
+        return self.kv_cache_manager.empty_kv_cache_blocks, 0, 0, False
 
     def _reserve_prefill_lookahead(
         self,

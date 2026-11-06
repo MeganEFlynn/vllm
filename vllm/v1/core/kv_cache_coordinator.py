@@ -702,6 +702,12 @@ class HybridKVCacheCoordinator(KVCacheCoordinator):
         self.enable_partial_hash_hits = (
             allow_partial_hash_hits and has_partial_mamba_group
         )
+        # H-Spec extraction: fine-grained (sub-block) prefix hits redirect a
+        # request's continuation writes to CoW-forked blocks whose page
+        # contents the KVCacheHiddenStatesConnector does not observe, so
+        # saved kv_cache rows come back NaN. Restrict hits to full
+        # scheduler blocks, which are always fully written.
+        self.enable_partial_hash_hits = False
         if self.enable_partial_hash_hits:
             unsupported_partial_hit_managers = {
                 type(manager).__name__
