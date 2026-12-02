@@ -164,6 +164,12 @@ class RejectionSampler:
             assert isinstance(sampler, GPUWatermarkSampler)
         self.num_speculative_steps = spec_config.num_speculative_tokens
         self.enable_adaptive_verification = spec_config.enable_adaptive_verification
+        # Draft-distribution calibration: q = softmax(draft_logits / (mult * T)).
+        # Same value the speculator sampled proposals with.
+        self.draft_temperature_multiplier = (
+            spec_config.resolved_draft_temperature_multiplier
+        )
+        self._draft_temperature_buf: torch.Tensor | None = None
         rejection_sample_method = spec_config.rejection_sample_method
         self.use_block_verification: bool = False
         self.fly_window_size = 0
@@ -187,6 +193,20 @@ class RejectionSampler:
         elif rejection_sample_method == "fly":
             assert spec_config.fly_window_size is not None
             self.fly_window_size = spec_config.fly_window_size
+
+    def _draft_q_temperature(self) -> torch.Tensor:
+        """Temperature used to form the draft distribution q during verification."""
+        temperature = self.sampler.sampling_states.temperature.gpu
+        multiplier = self.draft_temperature_multiplier
+        if multiplier == 1.0:
+            return temperature
+        if (
+            self._draft_temperature_buf is None
+            or self._draft_temperature_buf.shape != temperature.shape
+        ):
+            self._draft_temperature_buf = torch.empty_like(temperature)
+        torch.mul(temperature, multiplier, out=self._draft_temperature_buf)
+        return self._draft_temperature_buf
 
     def _get_logprobs_tensors(
         self,
@@ -292,7 +312,7 @@ class RejectionSampler:
             idx_mapping,
             expanded_idx_mapping,
             expanded_local_pos,
-            self.sampler.sampling_states.temperature.gpu,
+            self._draft_q_temperature(),
             self.sampler.sampling_states.seeds.gpu,
             self.num_speculative_steps,
             self.synthetic_conditional_rates,

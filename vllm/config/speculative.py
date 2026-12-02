@@ -205,6 +205,35 @@ def _get_qwen3_dspark_value(config: Any, name: str) -> Any:
     return value
 
 
+def _resolve_draft_temperature_multiplier(
+    override: float | None, draft_model_config: Any
+) -> float:
+    """Resolve the draft serving temperature calibration.
+
+    Precedence: explicit override, then the checkpoint's recommendation
+    (``draft_temperature_multiplier`` at the top level of the draft model
+    config, or inside its ``speculators_config`` mapping), then 1.0
+    (uncalibrated).
+    """
+    value = override
+    if value is None:
+        hf_config = getattr(draft_model_config, "hf_config", None)
+        if hf_config is not None:
+            value = getattr(hf_config, "draft_temperature_multiplier", None)
+            if value is None:
+                speculators_config = getattr(hf_config, "speculators_config", None)
+                if isinstance(speculators_config, Mapping):
+                    value = speculators_config.get("draft_temperature_multiplier")
+    if value is None:
+        return 1.0
+    value = float(value)
+    if value <= 0:
+        raise ValueError(
+            f"draft_temperature_multiplier must be positive, got {value}."
+        )
+    return value
+
+
 def _validate_qwen3_omni_dspark(
     target_model_config: ModelConfig,
     draft_model_config: ModelConfig,
@@ -690,6 +719,28 @@ class SpeculativeConfig:
     distribution and uses the full draft logits for the probability ratio test
     during rejection sampling. This comes at the cost of additional GPU memory
     usage."""
+
+    draft_temperature_multiplier: float | None = None
+    """Recommended draft serving temperature calibration.
+
+    The drafter samples proposals and the rejection sampler forms the draft
+    distribution ``q`` at ``draft_temperature_multiplier * target_temperature``.
+    This is the post-hoc temperature scaling of arXiv:2611.33111, applied
+    consistently to proposal sampling, the acceptance ratio and the residual, so
+    the emitted distribution stays the target distribution.
+
+    ``None`` means: use the value recommended by the checkpoint
+    (``draft_temperature_multiplier`` in the draft model config) when present,
+    otherwise 1.0 (uncalibrated). Has no effect on greedy drafting.
+    """
+
+    @property
+    def resolved_draft_temperature_multiplier(self) -> float:
+        """The multiplier actually used for drafting and verification."""
+        return _resolve_draft_temperature_multiplier(
+            self.draft_temperature_multiplier, self.draft_model_config
+        )
+
 
     dspark_draft_topk: int | None = Field(default=None, ge=1)
     """For Qwen3 DSpark drafting, evaluate the Markov projection only for the

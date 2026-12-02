@@ -315,6 +315,16 @@ class GPUModelRunner(LoRAModelRunnerMixin):
 
         # Speculative decoding.
         self.speculator = None
+        # Draft serving temperature calibration (post-hoc temperature scaling,
+        # arXiv:2611.33111): proposals are drawn and q is formed at
+        # multiplier * target_temperature. Resolved from the checkpoint's
+        # recommendation, defaulting to 1.0 (uncalibrated).
+        self.draft_temperature_multiplier = (
+            1.0
+            if self.speculative_config is None
+            else self.speculative_config.resolved_draft_temperature_multiplier
+        )
+        self._draft_temperature_buf: torch.Tensor | None = None
         self.use_aux_hidden_state_outputs = False
         if self.speculative_config is not None:
             if self.is_last_pp_rank:
@@ -895,6 +905,25 @@ class GPUModelRunner(LoRAModelRunnerMixin):
                     )
                 self.aux_output_connector.initialize_output_storage(kv_cache_config)
 
+    def _draft_sampling_temperature(self) -> torch.Tensor:
+        """Temperature handed to the speculator for draft proposal sampling.
+
+        ``multiplier * target_temperature``; the rejection sampler uses the same
+        value to form q. The buffer is reused so CUDA-graph captures keep a
+        stable address across replays.
+        """
+        temperature = self.sampler.sampling_states.temperature.gpu
+        multiplier = self.draft_temperature_multiplier
+        if multiplier == 1.0:
+            return temperature
+        if (
+            self._draft_temperature_buf is None
+            or self._draft_temperature_buf.shape != temperature.shape
+        ):
+            self._draft_temperature_buf = torch.empty_like(temperature)
+        torch.mul(temperature, multiplier, out=self._draft_temperature_buf)
+        return self._draft_temperature_buf
+
     def _init_kv_zero_meta(self) -> None:
         """Build KV-block zeroing metadata; invoked from gpu_worker."""
         self.kv_block_zeroer = KVBlockZeroer(
@@ -1047,7 +1076,7 @@ class GPUModelRunner(LoRAModelRunnerMixin):
                     ),
                     last_sampled=self.req_states.last_sampled_tokens,
                     next_prefill_tokens=self.req_states.next_prefill_tokens,
-                    temperature=self.sampler.sampling_states.temperature.gpu,
+                    temperature=self._draft_sampling_temperature(),
                     seeds=self.sampler.sampling_states.seeds.gpu,
                     dp_sync_state=dp_sync_state,
                     dummy_run=True,
@@ -2440,7 +2469,7 @@ class GPUModelRunner(LoRAModelRunnerMixin):
                     num_rejected,
                     self.req_states.last_sampled_tokens,
                     self.req_states.next_prefill_tokens,
-                    self.sampler.sampling_states.temperature.gpu,
+                    self._draft_sampling_temperature(),
                     self.sampler.sampling_states.seeds.gpu,
                     num_speculative_tokens=num_spec_tokens,
                     dp_sync_state=dp_sync_state,
